@@ -2481,6 +2481,7 @@ class VectrService:
             max_age_days=max_age_days, sort_by=sort_by, detail=detail,
             note_id=note_id, surface=surface, session_id=session_id, events=events,
             char_budget=self._boot_char_budget(hook_event, max_chars) if boot else None,
+            prompt_hook=hook_event == "UserPromptSubmit",
         )
         if hook_event is not None:
             self._record_hook_injection(hook_event, notes)
@@ -2513,6 +2514,7 @@ class VectrService:
         session_id: str | None = None,
         events: list[str] | None = None,
         char_budget: int | None = None,
+        prompt_hook: bool = False,
     ) -> str:
         self._require_memory_layer()
         # Single-note expand: note_id overrides everything else (UPG-RECALL-HIERARCHY).
@@ -2723,6 +2725,10 @@ class VectrService:
                 if n.note_id not in fired_ids
                 and (turn_ledger is None or turn_ledger.eligible(n.note_id))
             ]
+        if prompt_hook and not notes:
+            # An empty lookup message is useful for explicit recall only.
+            # Keep any notes delivered separately by prompt triggers.
+            return fire_text
         stale = self._context_store.check_staleness(notes, self._workspace_root)
         formatted = self._context_store.format_notes_for_llm(
             notes, stale_warnings=stale, detail=detail, surface=surface, sort_by=sort_by

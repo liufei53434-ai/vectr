@@ -17,6 +17,8 @@ never inferred from prompt/query content (see RecallRequest.hook_event).
 """
 from __future__ import annotations
 
+import argparse
+import io
 from unittest.mock import patch
 
 import pytest
@@ -41,6 +43,40 @@ def _make_service(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 class TestHookInjectionCounters:
+    @pytest.mark.parametrize("entry", ["main", "slim"])
+    def test_prompt_miss_is_silent_but_explicit_recall_explains_it(
+        self, entry, tmp_path, monkeypatch, capsys,
+    ):
+        import main
+        from agent import hook_cli
+
+        svc = _make_service(tmp_path, monkeypatch)
+        cli = main if entry == "main" else hook_cli
+        monkeypatch.setattr(cli, "_resolve_hook_instance", lambda cwd: {"port": 1234})
+        monkeypatch.setattr("sys.stdin", io.StringIO('{"prompt":"missing note"}'))
+        replies = []
+
+        def fetch(port, payload):
+            replies.append(svc.recall(**payload))
+            return replies[-1]
+
+        monkeypatch.setattr(cli, "_fetch_recall", fetch)
+        if entry == "main":
+            main.cmd_hook(argparse.Namespace(hook_event="user-prompt-submit"))
+        else:
+            hook_cli.run_hook("user-prompt-submit")
+
+        assert replies == [""]
+        assert capsys.readouterr().out == ""
+        assert svc.get_hook_injection_counts() == {}
+        assert "No working notes found." in svc.recall(query="missing note")
+
+    def test_prompt_keeps_trigger_text_without_ranked_matches(self, tmp_path, monkeypatch):
+        svc = _make_service(tmp_path, monkeypatch)
+        with patch.object(svc._context_store, "fire_and_format", return_value=("trigger note", {1})):
+            text = svc.recall(query="missing note", hook_event="UserPromptSubmit", events=["prompt-submit"])
+        assert text == "trigger note"
+
     def test_hook_declared_recall_with_results_increments_counter(self, tmp_path, monkeypatch):
         svc = _make_service(tmp_path, monkeypatch)
         svc.remember("never push to main", kind="directive", priority="high")
