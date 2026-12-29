@@ -10,6 +10,8 @@ import json
 import os
 import socket
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -75,21 +77,43 @@ class InstanceRegistry:
         except (json.JSONDecodeError, OSError):
             return {}
 
-    def _write(self, data: dict[str, Any]) -> None:
+    @contextmanager
+    def _locked_data(self) -> Iterator[dict[str, Any]]:
         # ~/.vectr holds the instance registry, logs, and (opt-in) audit log —
         # owner-only on POSIX hosts (see agent/fs_permissions.py).
         from agent.fs_permissions import secure_dir
         secure_dir(self._path.parent)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2))
-        os.rename(tmp, self._path)
+        # Lock a stable sibling: replacing the JSON file changes its inode.
+        # Closing the handle releases the lock, even if the update fails.
+        with self._path.with_name(self._path.name + ".lock").open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            yield self._read()
+
+    def _write(self, data: dict[str, Any]) -> None:
+        from tempfile import NamedTemporaryFile
+
+        tmp = NamedTemporaryFile(
+            mode="w", dir=self._path.parent, prefix=self._path.name + ".", suffix=".tmp", delete=False
+        )
+        try:
+            with tmp:
+                json.dump(data, tmp, indent=2)
+            os.replace(tmp.name, self._path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
     def prune_dead(self) -> None:
         """Remove entries whose PIDs are no longer alive."""
-        data = self._read()
-        live = {k: v for k, v in data.items() if _is_pid_alive(v["pid"])}
-        if len(live) != len(data):
-            self._write(live)
+        with self._locked_data() as data:
+            live = {k: v for k, v in data.items() if _is_pid_alive(v["pid"])}
+            if len(live) != len(data):
+                self._write(live)
 
     def get(self, ws_hash: str) -> dict[str, Any] | None:
         return self._read().get(ws_hash)
@@ -108,8 +132,7 @@ class InstanceRegistry:
         mode: str = "full",
         host: str = "127.0.0.1",
     ) -> None:
-        data = self._read()
-        data[ws_hash] = {
+        entry = {
             "workspace": workspace,
             "port": port,
             "pid": pid,
@@ -131,12 +154,14 @@ class InstanceRegistry:
             "mode": mode,
             "host": host,
         }
-        self._write(data)
+        with self._locked_data() as data:
+            data[ws_hash] = entry
+            self._write(data)
 
     def unregister(self, ws_hash: str) -> None:
-        data = self._read()
-        data.pop(ws_hash, None)
-        self._write(data)
+        with self._locked_data() as data:
+            data.pop(ws_hash, None)
+            self._write(data)
 
     def find_free_port(self, ws_hash: str, preferred_port: int, strict: bool = False) -> int:
         """Allocate a port per spec algorithm:

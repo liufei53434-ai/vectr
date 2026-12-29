@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import socket
 import threading
@@ -72,6 +73,37 @@ def test_register_multiple_workspaces(registry):
     assert len(all_entries) == 2
     assert all_entries["aaa000000000"]["port"] == 8765
     assert all_entries["bbb000000000"]["port"] == 8766
+
+
+def _register_workspace(path, start, index):
+    registry = InstanceRegistry(path)
+    workspace = f"/project/{index}"
+    start.wait(timeout=30)
+    registry.register(workspace_hash(workspace), workspace, 8765 + index, os.getpid())
+
+
+def test_concurrent_starts_keep_each_workspace(tmp_path):
+    path = tmp_path / "instances.json"
+    ctx = multiprocessing.get_context("spawn")
+    count = 5
+    start = ctx.Barrier(count)
+    workers = [ctx.Process(target=_register_workspace, args=(path, start, i)) for i in range(count)]
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=45)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
+
+    entries = InstanceRegistry(path).list_all()
+    assert {key: entry["workspace"] for key, entry in entries.items()} == {
+        workspace_hash(f"/project/{i}"): f"/project/{i}" for i in range(count)
+    }
 
 
 def test_unregister_removes_entry(registry):
@@ -174,7 +206,19 @@ def test_write_is_atomic(registry):
 
 def test_no_tmp_file_left_after_write(registry):
     registry.register("abc123456789", "/project/a", 8765, 12345)
-    assert not registry._path.with_suffix(".tmp").exists()
+    assert not list(registry._path.parent.glob("*.tmp"))
+
+
+def test_failed_replace_keeps_registry_and_cleans_up(registry):
+    registry.register("first", "/project/a", 8765, 100)
+    with patch("agent.instance_registry.os.replace", side_effect=PermissionError):
+        with pytest.raises(PermissionError):
+            registry.register("second", "/project/b", 8766, 101)
+
+    assert not list(registry._path.parent.glob("*.tmp"))
+    assert set(registry.list_all()) == {"first"}
+    registry.register("second", "/project/b", 8766, 101)
+    assert set(registry.list_all()) == {"first", "second"}
 
 
 # ---------------------------------------------------------------------------
