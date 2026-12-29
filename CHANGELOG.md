@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.12.2 - 2026-12-29
+
+Two fixes to notes delivered around a file edit, and two from outside
+contributors: KrysT4L75 (#7) and JETSlN (#8).
+
+### Working memory
+
+- A cut note says that it was cut. A directive, gotcha or operational note over
+  its limit was shortened and ended in a bare ellipsis, so a shortened caveat
+  looked like a complete one: a 440-character gotcha arrived without its last
+  three sentences, including the fix. It now ends with
+  `[cut: vectr_recall(note_id=N) shows the rest]`, or the `vectr recall --id N`
+  form on the CLI. The pointer counts against the same limit, so no delivery
+  grows. Reported by xmasyx in anthropics/claude-code#87804.
+- A note about one file no longer arrives for another file with the same name.
+  A gotcha about `src/a/page.tsx` was also delivered when `src/b/page.tsx` was
+  edited, even with `src/a/page.tsx` declared as its anchor. A path written in
+  a note is now compared with the file's own directories. A bare file name
+  matches only when the note declares no anchor and does not write that name
+  with a different path. Same report.
+- The prompt hook is silent when no note matches. It was adding an empty lookup
+  message to the prompt. An explicit recall still says that it found nothing
+  (#7).
+- Workspaces that start at the same time no longer drop each other from the
+  instance registry. Updates now hold a file lock and replace the file
+  atomically (#8). The Windows lock has not been run on Windows.
+
+### Documentation
+
+- README: long notes are cut at a limit set per kind, about 400 characters for
+  a gotcha and 1,600 for a directive. It said a note is never partially
+  truncated.
+
 ## 1.12.1 - 2026-12-28
 
 Three fixes to paths that failed while reporting success, and support for
