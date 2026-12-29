@@ -590,6 +590,58 @@ class TestRecallForPathUPG96:
         store.remember("/repo", "see uv_regate.py for details", kind="gotcha")
         assert store.recall_for_path("/repo", "/repo/gate.py", kind="gotcha") == []
 
+    @pytest.mark.parametrize("content, file_path, expected", [
+        # a written path is compared with the file's own directories
+        ("src/a/page.tsx reads window", "src/a/page.tsx", True),
+        ("src/a/page.tsx reads window", "src/b/page.tsx", False),
+        ("a/page.tsx reads window", "src/a/page.tsx", True),
+        ("a/page.tsx reads window", "src/ba/page.tsx", False),
+        ("see /repo/src/a/page.tsx", "src/a/page.tsx", True),
+        ("see /repo/src/a/page.tsx", "src/b/page.tsx", False),
+        ("app/(auth)/page.tsx is static", "app/(auth)/page.tsx", True),
+        ("app/(auth)/page.tsx is static", "app/(shop)/page.tsx", False),
+        ("app/[id]/page.tsx is static", "app/(shop)/page.tsx", False),
+        (r"src\a\page.tsx reads window", "src/b/page.tsx", False),
+        (r"src\a\page.tsx reads window", "src/a/page.tsx", True),
+        ("src/page.tsx reads window", "page.tsx", False),
+        # punctuation, aliases and wildcards in front of a path end it
+        ("(src/a/page.tsx) reads window", "src/a/page.tsx", True),
+        ("[page](src/a/page.tsx)", "src/a/page.tsx", True),
+        ("./src/a/page.tsx reads window", "src/a/page.tsx", True),
+        ("@/a/page.tsx reads window", "src/a/page.tsx", True),
+        ("every **/page.tsx is a route", "src/b/page.tsx", True),
+        ("$ROOT/src/a/page.tsx", "src/a/page.tsx", True),
+        # a bare name could be any of them, unless the note says which
+        ("page.tsx is a client component", "src/b/page.tsx", True),
+        ("src/a/page.tsx only: page.tsx must stay static", "src/b/page.tsx", False),
+        ("src/a/page.tsx and src/b/page.tsx differ", "src/b/page.tsx", True),
+        ("src/a/page.tsx pairs with layout.tsx", "src/b/layout.tsx", True),
+        # a list of files, not a directory
+        ("keep page.tsx/layout.tsx in sync", "src/b/layout.tsx", True),
+    ])
+    def test_note_matches_the_file_it_names_not_its_namesakes(
+        self, tmp_path, content: str, file_path: str, expected: bool,
+    ) -> None:
+        store = _store(tmp_path)
+        store.remember("/repo", content, kind="gotcha")
+        for form in (file_path, f"/repo/{file_path}"):
+            found = store.recall_for_path("/repo", form, kind="gotcha")
+            assert bool(found) is expected, form
+
+    def test_anchored_note_does_not_follow_a_bare_file_name(self, tmp_path) -> None:
+        """The anchor already says which file is meant. Other files are reached
+        only by a path written out in the text."""
+        store = _store(tmp_path)
+        store.remember(
+            "/repo", "page.tsx must stay a client component; src/c/page.tsx copies it",
+            kind="gotcha", anchors=["src/a/page.tsx"],
+        )
+        hits = {
+            d: len(store.recall_for_path("/repo", f"/repo/src/{d}/page.tsx", kind="gotcha"))
+            for d in "abc"
+        }
+        assert hits == {"a": 1, "b": 0, "c": 1}
+
     def test_longer_extension_does_not_false_match(self, tmp_path) -> None:
         """"gate.py" must not match content that actually mentions
         "gate.pyc"/"gate.pyx" — a longer identifier sharing the same prefix."""

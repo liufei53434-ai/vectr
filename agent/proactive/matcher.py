@@ -41,6 +41,7 @@ from agent.proactive.types import (
 from agent.trigger_engine import path_trigger_match
 from agent.working_context_store._store import (
     _ANTI_MEMORY_TEMPLATE,
+    _content_mentions_file,
     _date_str,
     _note_title,
     _path_boundary_count,
@@ -569,9 +570,9 @@ def _first_anchor(
     "anchored to X" (a glob can match many files; an anchor names exactly
     one) but strictly stronger than an incidental content mention.
 
-    Only when neither matches does this fall back to a boundary-matched
-    content mention, using the SAME `_path_boundary_match()` rule
-    `recall_for_path()` uses (shared, not forked) — the caller must render
+    Only when neither matches does this fall back to a content mention,
+    using the SAME `_content_mentions_file()` rule `recall_for_path()` uses
+    (shared, not forked) — the caller must render
     that case as "mentions X", the weakest provenance claim. Returns None
     when the note is about none of the window's files.
 
@@ -603,6 +604,14 @@ def _first_anchor(
             # package-wide declaration as a single-file one.
             return path, matched_glob, STRUCTURAL_TIER_DECLARED_TRIGGER
     content = note.content or ""
+    for path, base in anchors.items():
+        if base and _content_mentions_file(
+            content, (path,), base, has_anchors=bool(note.anchors)
+        ):
+            return path, base, STRUCTURAL_TIER_MENTION
+    # `recall_for_path()` also knows the workspace root and may have matched a
+    # form of the path the window does not carry. The note is already admitted
+    # at this point, so this only picks which window file to name.
     for path, base in anchors.items():
         if base and _path_boundary_match(content, base):
             return path, base, STRUCTURAL_TIER_MENTION

@@ -242,6 +242,71 @@ def _path_boundary_first(text: str, needle: str) -> int:
     return hits[0] if hits else -1
 
 
+# Closing brackets are part of a directory name in route-style trees
+# ("app/(auth)/page.tsx", "app/[id]/page.tsx"). Opening ones are not listed:
+# in prose they come right before a path, as in "(src/a/page.tsx)".
+_DIR_NAME_CLOSERS = ")]"
+
+
+def _written_path_fits(
+    content: str, idx: int, basename: str, path_candidates: Sequence[str]
+) -> bool | None:
+    """Compare the directories written in front of the `basename` at `idx` in
+    `content` with a file's own directories.
+
+    None: a bare file name, no directory written. True: the written path is the
+    tail of one of `path_candidates`, cut at a directory boundary. False: it
+    names some other file that shares the basename.
+
+    "a.py/b.py" lists two files rather than a file inside a directory, so a
+    preceding component with a dot inside it counts as bare. A directory such
+    as "v1.2" is then read as bare too, which can only deliver a note more
+    often, never drop one."""
+    head = content[:idx].replace("\\", "/")
+    if not head.endswith("/"):
+        return None
+    if "." in re.split(r"[\s/\"'`]", head[:-1])[-1].strip("."):
+        return None
+    for path in path_candidates:
+        if not path.endswith(basename):  # a symlink resolved to another name
+            continue
+        parent = path.replace("\\", "/")[: -len(basename)]
+        n = len(os.path.commonprefix([head[::-1], parent[::-1]]))
+        if n == 0:
+            continue
+        before = head[-n - 1] if n < len(head) else ""
+        written_ends = not before or not (
+            _is_path_identifier_char(before) or before in _DIR_NAME_CLOSERS
+        )
+        at_directory = n == len(parent) or "/" in (parent[-n - 1], parent[-n])
+        if written_ends and at_directory:
+            return True
+    return False
+
+
+def _content_mentions_file(
+    content: str, path_candidates: Sequence[str], basename: str, *, has_anchors: bool
+) -> bool:
+    """True when a note's text names this file, rather than another file with
+    the same basename.
+
+    A path written out decides by itself: it either is this file's path (or the
+    tail of it) or it is not. A bare basename says nothing about which file is
+    meant, so it counts only when nothing else in the note does: the note
+    declares no anchor, and does not write that basename with a different
+    path elsewhere."""
+    for path in path_candidates:
+        if path != basename and _path_boundary_match(content, path):
+            return True
+    fits = [
+        _written_path_fits(content, idx, basename, path_candidates)
+        for idx in _path_boundary_occurrences(content, basename)
+    ]
+    if True in fits:
+        return True
+    return None in fits and False not in fits and not has_anchors
+
+
 def _anchors_exact_match(
     anchors: "list[list[str]] | None", path_candidates: tuple[str, ...] | None
 ) -> bool:
@@ -3537,8 +3602,9 @@ class WorkingContextStore:
     ) -> list[WorkingNote]:
         """Recall notes anchored to a specific file (UPG-9.6).
 
-        Matches notes whose content mentions the file's basename or its
-        workspace-relative path at a genuine path boundary, whose declared
+        Matches notes whose content names the file (see
+        `_content_mentions_file()`: a written path has to be this file's own,
+        and a bare basename counts only in a note with no anchor), whose declared
         `anchors` list the file exactly — the anchor a typed gotcha
         actually carries ("index_file in symbol_graph.py takes workspace
         first") — or whose EXPLICIT `triggers[]` declares a 'path' glob
@@ -3554,7 +3620,7 @@ class WorkingContextStore:
 
         UPG-PROXY-SUBSTRING-ANCHOR: the SQL LIKE clause is a cheap SUPERSET
         prefilter only (it would match "gate.py" inside "uv_regate.py");
-        `_path_boundary_match()`, `_anchors_exact_match()`, and (new)
+        `_content_mentions_file()`, `_anchors_exact_match()`, and (new)
         `path_trigger_match()` narrow it down to genuine matches afterward.
         Because that narrowing happens after the SQL fetch, the fetch
         pulls a bounded over-fetched pool (see `memory_recall_for_path` in
@@ -3731,9 +3797,9 @@ class WorkingContextStore:
             if path_trigger_match(note.triggers, trigger_path_candidates) is not None:
                 matched.append((1, note))
                 continue
-            content = note.content or ""
-            if _path_boundary_match(content, basename) or (
-                relpath and _path_boundary_match(content, relpath)
+            if _content_mentions_file(
+                note.content or "", path_candidates or (), basename,
+                has_anchors=bool(note.anchors),
             ):
                 matched.append((2, note))
         matched.sort(key=lambda pair: pair[0])

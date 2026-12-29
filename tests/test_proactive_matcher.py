@@ -10,7 +10,7 @@ from agent.config import (
     PROACTIVE_STRUCTURAL_SCORE_GOTCHA_MENTION,
     PROACTIVE_STRUCTURAL_SCORE_MENTION,
 )
-from agent.proactive.matcher import ProactiveMatcher
+from agent.proactive.matcher import ProactiveMatcher, _first_anchor
 from agent.proactive.types import (
     STRUCTURAL_TIER_DECLARED_ANCHOR,
     STRUCTURAL_TIER_DECLARED_TRIGGER,
@@ -799,3 +799,12 @@ class TestBodyInclusion:
         assert len(cands) == 1
         assert "(finding, human, anchored to cache.py)" in cands[0].line
         assert "the cache ttl is 300 seconds not 60" in cands[0].line
+
+
+def test_mention_names_the_window_file_the_note_wrote_out():
+    """Two open files share a basename: the note is attributed to the one whose
+    path it contains, whatever the window order."""
+    note = _note(1, "src/a/page.tsx must stay a client component")
+    for paths in (["src/b/page.tsx", "src/a/page.tsx"], ["src/a/page.tsx", "src/b/page.tsx"]):
+        found = _first_anchor(note, {p: "page.tsx" for p in paths})
+        assert found == ("src/a/page.tsx", "page.tsx", STRUCTURAL_TIER_MENTION)
