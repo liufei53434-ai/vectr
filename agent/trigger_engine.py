@@ -852,7 +852,18 @@ def token_estimate(text: str) -> int:
     return max(1, len(text) // MEMORY_TRIGGER_CHARS_PER_TOKEN)
 
 
-def _trim_full_text_to_cap(text: str, max_tokens: int) -> tuple[str, int]:
+def _cut_pointer(note_id: int, surface: str) -> str:
+    """What a cut note ends with: the call that returns the whole note, in the
+    form the reading surface can run. Without it a reader sees only an ellipsis
+    and cannot tell a shortened caveat from a complete one."""
+    command = (
+        f"vectr_recall(note_id={note_id})" if surface == "mcp"
+        else f"`vectr recall --id {note_id}`"
+    )
+    return f" [cut: {command} shows the rest]"
+
+
+def _trim_full_text_to_cap(text: str, max_tokens: int, suffix: str = "") -> tuple[str, int]:
     """Trim TEXT to fit within MAX_TOKENS (converted to chars via
     `MEMORY_TRIGGER_CHARS_PER_TOKEN`), backing off to a SENTENCE boundary
     (". ") within the trim budget when one exists there, else a WORD
@@ -869,35 +880,39 @@ def _trim_full_text_to_cap(text: str, max_tokens: int) -> tuple[str, int]:
     staleness warnings), and only the trailing slice is affected by
     truncation, so internal newlines before the cut point are preserved.
 
+    `suffix` follows the ellipsis on text that was cut, and its length counts
+    against the cap; text that fits is returned unchanged, without it.
+
     Returns `(trimmed_text, token_estimate(trimmed_text))`. The returned
     text is ALWAYS at most `max_tokens` tokens by construction (the trimmed
     char length never exceeds `max_tokens * MEMORY_TRIGGER_CHARS_PER_TOKEN`),
     except when `max_tokens` is too small to hold even the trailing ellipsis
-    character — the caller falls back to the index-tier line in that
+    and suffix — the caller falls back to the index-tier line in that
     pathological case (see `pack_injection`)."""
+    end = "…" + suffix
     if max_tokens <= 0:
-        return "…", token_estimate("…")
+        return end, token_estimate(end)
     max_chars = max_tokens * MEMORY_TRIGGER_CHARS_PER_TOKEN
     if len(text) <= max_chars:
         return text, token_estimate(text)
-    if max_chars <= 1:
-        return "…", token_estimate("…")
+    budget = max_chars - len(end)
+    if budget <= 0:
+        return end, token_estimate(end)
 
-    budget = max_chars - 1
     window = text[:budget]
     min_boundary = max(1, int(budget * MEMORY_TRIGGER_BODY_TRUNCATION_MIN_BOUNDARY_FRACTION))
 
     sentence_boundary = window.rfind(". ")
     if sentence_boundary >= min_boundary:
-        trimmed = window[: sentence_boundary + 1] + "…"
+        trimmed = window[: sentence_boundary + 1] + end
         return trimmed, token_estimate(trimmed)
 
     word_boundary = window.rfind(" ")
     if word_boundary >= min_boundary:
-        trimmed = window[:word_boundary].rstrip() + "…"
+        trimmed = window[:word_boundary].rstrip() + end
         return trimmed, token_estimate(trimmed)
 
-    trimmed = window.rstrip() + "…"
+    trimmed = window.rstrip() + end
     return trimmed, token_estimate(trimmed)
 
 
@@ -913,11 +928,11 @@ class PackedItem:
 
 
 def preferred_render(
-    note: WorkingNote, full_text: str, index_text: str,
+    note: WorkingNote, full_text: str, index_text: str, *, surface: str = "mcp",
 ) -> tuple[str, str, int]:
     """`(text, tier, tokens)` for one note before any shared budget applies:
-    full text for a full-tier kind, trimmed into that kind's own cap, else the
-    index line. Shared by `pack_injection()` and by the write-time check that
+    full text for a full-tier kind, trimmed into that kind's own cap and ended
+    with the call that returns the rest, else the index line. Shared by `pack_injection()` and by the write-time check that
     measures what the stored directives would render to, so the two cannot
     disagree about a note's size."""
     if note.kind not in FULL_TEXT_KINDS:
@@ -929,7 +944,8 @@ def preferred_render(
     cap = MEMORY_TRIGGER_PER_KIND_TOKEN_CAP.get(note.kind, MEMORY_TRIGGER_PER_INJECTION_TOKEN_CAP)
     if tokens <= cap:
         return full_text, "full", tokens
-    trimmed_text, trimmed_tokens = _trim_full_text_to_cap(full_text, cap)
+    trimmed_text, trimmed_tokens = _trim_full_text_to_cap(
+        full_text, cap, _cut_pointer(note.note_id, surface))
     if trimmed_tokens <= cap:
         return trimmed_text, "full", trimmed_tokens
     return index_text, "index", token_estimate(index_text)
@@ -941,6 +957,7 @@ def pack_injection(
     budget: int | None = None,
     char_budget: int | None = None,
     reserve_chars: int = 0,
+    surface: str = "mcp",
 ) -> list[PackedItem]:
     """Two-tier budget pack: directive/gotcha prefer full text, every other
     kind injects its index-tier one-liner. `items` is
@@ -960,7 +977,8 @@ def pack_injection(
     output rather than an intentionally shortened block, so it still backs
     off to a clean boundary first. It only falls back to the index-tier
     line when the cap is too small to hold even the trimmed text's trailing
-    ellipsis (a pathological config, not a real per-kind cap). Separately,
+    ellipsis and pointer (a pathological config, not a real per-kind cap).
+    `surface` picks the form of the command in that pointer. Separately,
     a memory is NEVER partially truncated against the shared multi-note
     BUDGET below — it packs whole (at whichever tier/trim it already
     reached above), or is evicted entirely if even its index-tier line does
@@ -993,7 +1011,7 @@ def pack_injection(
         return tokens <= budget and (chars_left is None or char_cost(text) <= chars_left)
 
     for note, full_text, index_text in ordered:
-        text, tier, tokens = preferred_render(note, full_text, index_text)
+        text, tier, tokens = preferred_render(note, full_text, index_text, surface=surface)
         if not fits(text, tokens):
             if tier == "full":
                 text, tier, tokens = index_text, "index", token_estimate(index_text)

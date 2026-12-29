@@ -939,14 +939,46 @@ class TestPackInjection:
         ])
         assert [p.note_id for p in packed] == [1, 2]
 
-    def test_a_memory_is_never_partially_truncated(self) -> None:
+    @pytest.mark.parametrize("kind", ["directive", "gotcha", "operational"])
+    def test_a_note_at_its_cap_is_whole_and_one_over_says_it_is_cut(self, kind: str) -> None:
+        """Both sides of the limit, at the limit: a short text alone would
+        pass whether or not longer ones are cut."""
+        from agent.config import MEMORY_TRIGGER_CHARS_PER_TOKEN, MEMORY_TRIGGER_PER_KIND_TOKEN_CAP
+        cap = MEMORY_TRIGGER_PER_KIND_TOKEN_CAP[kind]
+        note = _note(note_id=7, kind=kind)
+        at_cap = "X" * (cap * MEMORY_TRIGGER_CHARS_PER_TOKEN)
+        over = "X" * ((cap + 1) * MEMORY_TRIGGER_CHARS_PER_TOKEN)
+        assert pack_injection([(note, at_cap, "index")])[0].text == at_cap
+        cut = pack_injection([(note, over, "index")])[0].text
+        assert cut.endswith("… [cut: vectr_recall(note_id=7) shows the rest]")
+        assert token_estimate(cut) <= cap
+
+    def test_the_shared_budget_never_cuts_a_note(self) -> None:
         note = _note(note_id=1, kind="directive")
         full_text = "X" * 100
-        index_text = "short"
-        packed = pack_injection([(note, full_text, index_text)])
-        assert packed[0].text in (full_text, index_text)
-        assert len(packed[0].text) not in range(1, len(full_text))  # never a partial slice of full_text
-        assert packed[0].text != full_text[: len(full_text) // 2]
+        for budget in range(0, 40):
+            packed = pack_injection([(note, full_text, "short")], budget=budget)
+            assert [p.text for p in packed] in ([full_text], ["short"], [])
+
+    @pytest.mark.parametrize("surface, command", [
+        ("mcp", "vectr_recall(note_id={})"),
+        ("cli", "`vectr recall --id {}`"),
+    ])
+    def test_a_cut_note_delivered_on_a_file_edit_names_the_call_for_the_rest(
+        self, tmp_path, surface: str, command: str,
+    ) -> None:
+        from agent.working_context_store import WorkingContextStore
+        store, ws = WorkingContextStore(str(tmp_path)), str(tmp_path)
+        body = "Close the writer before flushing. " * 20 + "THE FIX IS HERE"
+        nid = store.remember(ws, body, kind="gotcha", anchors=["src/batch.py"])
+        text, ids = store.fire_and_format(
+            ws, event="pre-edit", file_path="src/batch.py", surface=surface)
+        assert ids == {nid}
+        assert "THE FIX IS HERE" not in text
+        assert text.endswith(f" [cut: {command.format(nid)} shows the rest]")
+        whole = store.format_notes_for_llm(
+            [store.get_note(ws, nid)], detail="full", surface=surface)
+        assert "THE FIX IS HERE" in whole and "[cut:" not in whole
 
     def test_full_text_over_per_injection_cap_trims_into_the_cap(self) -> None:
         """UPG-HOOK-GOTCHA-CAP-TITLE-ONLY: text with no sentence/word
@@ -960,7 +992,7 @@ class TestPackInjection:
         packed = pack_injection([(note, oversized_full, "short index line")])
         assert packed[0].tier == "full"
         assert packed[0].text != "short index line"
-        assert packed[0].text.endswith("…")
+        assert packed[0].text.endswith("… [cut: vectr_recall(note_id=1) shows the rest]")
         assert token_estimate(packed[0].text) <= MEMORY_TRIGGER_PER_INJECTION_TOKEN_CAP
 
     @pytest.mark.parametrize("kind", ["directive", "gotcha", "operational"])
@@ -1005,11 +1037,10 @@ class TestPackInjection:
         packed = pack_injection([(note, text, "short index line")])
         assert packed[0].tier == "full"
         assert first_sentence in packed[0].text  # real body guidance reached the wire
-        assert packed[0].text.endswith("…")
         # a genuine sentence-boundary back-off, not a hard mid-word cut: the
-        # character right before the trailing ellipsis is the sentence-
-        # terminating period.
-        assert packed[0].text[-2] == "."
+        # character right before the ellipsis is the sentence-terminating
+        # period.
+        assert packed[0].text.endswith(".… [cut: vectr_recall(note_id=1) shows the rest]")
         assert token_estimate(packed[0].text) <= gotcha_cap
 
     def test_per_session_budget_evicts_from_the_bottom_of_total_order(self) -> None:

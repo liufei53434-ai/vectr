@@ -4965,15 +4965,17 @@ class WorkingContextStore:
             turn_budget = turn_ledger.remaining_turn_budget()
             budget = turn_budget if budget is None else min(budget, turn_budget)
         if char_budget is None:
-            packed = pack_injection(items, budget=budget)
+            packed = pack_injection(items, budget=budget, surface=surface)
         else:
             reserve = hook_chars(_fired_header(len(items)))
             packed = pack_injection(
-                items, budget=budget, char_budget=char_budget, reserve_chars=reserve)
+                items, budget=budget, char_budget=char_budget, reserve_chars=reserve,
+                surface=surface)
             if len(packed) < len(items):
                 reserve += len(INJECTION_SEPARATOR) + hook_chars(_overflow_pointer(len(items)))
                 packed = pack_injection(
-                    items, budget=budget, char_budget=char_budget, reserve_chars=reserve)
+                    items, budget=budget, char_budget=char_budget, reserve_chars=reserve,
+                    surface=surface)
         if not packed and char_budget is None:
             return "", set()
         # §5.3 fix: record each PACKED note's fire into the session ledger

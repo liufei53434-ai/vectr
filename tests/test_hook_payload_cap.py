@@ -243,7 +243,10 @@ class TestLargeStoreFits:
 
 class TestUnchangedDeliveries:
     @pytest.mark.parametrize("name", sorted(SCENARIOS))
-    def test_byte_identical_to_726e798(self, tmp_path, name):
+    def test_byte_identical_to_726e798(self, tmp_path, name, monkeypatch):
+        # 726e798 ended a cut note with a bare ellipsis. The pointer added
+        # since is the one intended difference, so it is switched off here.
+        monkeypatch.setattr("agent.trigger_engine._cut_pointer", lambda note_id, surface: "")
         seed, seed_kwargs, recall_kwargs = SCENARIOS[name]
         svc = make_service(tmp_path / "ws")
         seed(svc, **seed_kwargs)
